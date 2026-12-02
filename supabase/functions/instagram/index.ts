@@ -127,7 +127,7 @@ async function processJob(job: Job) {
       const {data,error} = await supabase.storage.from('fsm-media').createSignedUrl(object_path,1800);
       if (error || !data?.signedUrl) throw new Error('Video URL unavailable');
       const container = await graphCall(instagram_id+'/media',token,{
-        media_type:'REELS',video_url:data.signedUrl,caption,share_to_feed:'true',
+        media_type:'REELS',video_url:data.signedUrl,caption:job.caption,share_to_feed:'true',
       });
       if (!/^\d+$/.test(String(container.id ?? ''))) throw new Error('Container missing');
       await advance('processing',{container:String(container.id),postpone:true});
