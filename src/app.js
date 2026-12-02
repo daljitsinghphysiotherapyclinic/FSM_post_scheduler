@@ -1,6 +1,6 @@
 import './style.css';
 import {channels, statuses, formats, indiaDate, weekStart, dateShift, formatDate, makeOccurrences, postStatus, sortPosts} from './model.js';
-import {supabase, loadData, savePosts, removePost, addMedia, mediaUrl} from './data.js';
+import {supabase, loadData, savePosts, removePost, addMedia, mediaUrl, instagramAction, instagramJobs, resolveInstagramReview} from './data.js';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -29,7 +29,7 @@ const paths = {
 const icon = (name,size=19) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] ?? paths.grid}"/></svg>`;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {page:'Dashboard', user:null, data:{posts:[],media:[]}, calendar:'Week', day:new Date(),
-  filter:'All', query:'', loading:false, error:'', authReady:!supabase};
+  instagram:null, instagramJobs:new Map(), filter:'All', query:'', loading:false, error:'', authReady:!supabase};
 let loadVersion = 0;
 let toastTimer;
 let activeObjectUrl;
@@ -78,10 +78,18 @@ function mediaCards(limit = Infinity) {
 function panel(title,symbol,content,action='', cls='') {
   return `<section class="glass panel ${cls}"><div class="panel-head"><h2>${icon(symbol)}${title}</h2>${action}</div>${content}</section>`;
 }
+function instagramDelivery(post) {
+  if (!post.channels.includes('instagram') || !post.scheduled_at) return '';
+  if (!post.instagram_auto) return 'Instagram · Manual';
+  const job=state.instagramJobs.get(post.id);
+  const labels={queued:'Automatic',processing:'Preparing Reel',publishing:'Confirming delivery',
+    published:'Published automatically',failed:'Automatic delivery failed',review:'Needs review'};
+  return 'Instagram · '+(labels[job?.state] ?? 'Automatic');
+}
 function queueList(posts, label) {
   return posts.length ? `<div class="queue-list">${posts.map(post => `<button class="queue-row" data-action="edit" data-id="${escape(post.id)}">
     <span class="row-icon">${icon(post.format==='Reel'?'play':post.format==='Image'?'image':'doc',17)}</span>
-    <span class="row-name"><strong>${escape(post.title)}</strong><small>${post.scheduled_at?fmtLong(post.scheduled_at):'Unscheduled draft'}</small></span>
+    <span class="row-name"><strong>${escape(post.title)}</strong><small>${post.scheduled_at?fmtLong(post.scheduled_at):'Unscheduled draft'}${instagramDelivery(post)?' · '+instagramDelivery(post):''}</small></span>
     <span class="row-channels">${post.channels.map(channel => channelBadge(channel)).join('')}</span>${statusBadge(postStatus(post))}${icon('right',15)}
   </button>`).join('')}</div>` : noItems(label);
 }
@@ -138,9 +146,19 @@ function dashboard() {
       ${panel('Weekly activity','chart',chartView(),`<a class="text-link" href="#Analytics">Analytics</a>`,'activity-panel')}
     </div>`;
 }
+function connectedInstagram() {
+  return state.instagram?.account && Date.parse(state.instagram.account.expires_at)>Date.now();
+}
 function accountView() {
-  return panel('Publishing destinations','users', `<p class="section-copy">Open each platform to publish. Afterward, record the result for each channel in your queue.</p>
-    <div class="account-list">${Object.entries(channels).map(([id, c]) => `<div>${channelBadge(id,true)}<span class="status status-draft"><i></i>Manual publishing</span><a class="liquid" target="_blank" rel="noopener noreferrer" href="${c.url}">Open platform</a></div>`).join('')}</div>`);
+  const account=state.instagram?.account;
+  const igStatus=connectedInstagram() ? '@'+account.username+' · Connected' :
+    !state.user ? 'Sign in to connect' : state.instagram?.configured ? (account?'Reconnect required':'Disconnected') : 'Automatic setup pending';
+  const controls=state.instagram?.configured ? connectedInstagram()
+    ? button('Disconnect','instagramDisconnect',null,'liquid small')
+    : button(account?'Reconnect Instagram':'Connect Instagram','instagramConnect','bolt','primary')
+    : `<a class="liquid" target="_blank" rel="noopener noreferrer" href="${channels.instagram.url}">Open Instagram</a>`;
+  return panel('Publishing destinations','users', `<p class="section-copy">Connect a professional Instagram account to automatically publish selected Reels. Other channels use manual publishing.</p>
+    <div class="account-list">${Object.entries(channels).map(([id, c]) => `<div>${channelBadge(id,true)}<span class="status status-draft"><i></i>${id==='instagram'?escape(igStatus):'Manual publishing'}</span>${id==='instagram'?controls:`<a class="liquid" target="_blank" rel="noopener noreferrer" href="${c.url}">Open platform</a>`}</div>`).join('')}</div>`);
 }
 function queueView() {
   const search = state.query.toLowerCase().trim();
@@ -151,7 +169,7 @@ function queueView() {
     state.query?button('Clear search','clearSearch',null,'liquid small'):'');
 }
 function settingsView() {
-  return panel('Workspace settings','settings',`<dl class="settings-list"><div><dt>Workspace</dt><dd>${state.user?escape(state.user.email):'Clinic content studio · Sample workspace'}</dd></div><div><dt>Scheduling time zone</dt><dd>Asia/Kolkata (IST)</dd></div><div><dt>Data storage</dt><dd>${state.user?'Supabase authenticated workspace':'Sample workspace · this browser'}</dd></div><div><dt>Delivery</dt><dd>Manual publishing with channel-by-channel tracking</dd></div></dl>${supabase?button(state.user?'Sign out':'Sign in',state.user?'signout':'signin','users','primary'):''}`);
+  return panel('Workspace settings','settings',`<dl class="settings-list"><div><dt>Workspace</dt><dd>${state.user?escape(state.user.email):'Clinic content studio · Sample workspace'}</dd></div><div><dt>Scheduling time zone</dt><dd>Asia/Kolkata (IST)</dd></div><div><dt>Data storage</dt><dd>${state.user?'Supabase authenticated workspace':'Sample workspace · this browser'}</dd></div><div><dt>Delivery</dt><dd>Automatic Instagram Reels when connected. Manual publishing for other channels.</dd></div></dl>${supabase?button(state.user?'Sign out':'Sign in',state.user?'signout':'signin','users','primary'):''}`);
 }
 function renderPage() {
   if (!state.authReady || state.loading) return panel('Loading workspace','clock',noItems('Loading your posts and media…'));
@@ -202,8 +220,15 @@ async function refresh() {
   state.error = '';
   redraw();
   try {
-    const data = await loadData(state.user);
-    if (version === loadVersion) state.data = data;
+    const user=state.user;
+    const [data,instagram,jobs]=await Promise.all([loadData(user),
+      user ? instagramAction('status').catch(()=>null) : null,
+      user ? instagramJobs().catch(()=>[]) : []]);
+    if (version === loadVersion) {
+      state.data=data;
+      state.instagram=instagram;
+      state.instagramJobs=new Map(jobs.map(job=>[job.post_id,job]));
+    }
   } catch(error) {
     if (version === loadVersion) state.error = error.message ?? 'Could not load your workspace.';
   } finally {
@@ -220,7 +245,18 @@ function composer(post, preferredFormat, day) {
   const defaultTime = indiaDate(new Date(Date.now() + 3_600_000));
   const when = post?.scheduled_at ? indiaDate(new Date(post.scheduled_at)) : day ? day+'T10:00' : defaultTime;
   const mediaOptions = state.data.media.map(m=>`<option value="${escape(m.id)}" ${post?.media_id===m.id?'selected':''}>${escape(m.name)}</option>`).join('');
-  const delivery = post?.scheduled_at ? `<details class="delivery"><summary>Update delivery results</summary><p class="meta">Record each channel’s result after publishing manually.</p>${post.channels.map(id=>`<label>${channelBadge(id,true)}<select name="result-${id}">${statuses.slice(1).map(s=>`<option ${(post.results[id]??'Scheduled')===s?'selected':''}>${s}</option>`).join('')}</select></label>`).join('')}</details>`:'';
+  const job=post?.instagram_auto ? state.instagramJobs.get(post.id) : null;
+  const automatic=`<fieldset><legend>Instagram delivery</legend>
+    <label class="channel-option"><input type="checkbox" name="instagram_auto" ${post?.instagram_auto?'checked':''}
+      ${connectedInstagram() || post?.instagram_auto?'':'disabled'}> Publish this Reel automatically</label>
+    <p class="meta">${connectedInstagram()?`Instagram account @${escape(state.instagram.account.username)} · Reel format, Instagram channel and MP4 or MOV video required.`:
+      'Connect a professional Instagram account in Social Accounts to enable automatic publishing.'}</p>
+    ${job?.error?`<p class="form-error">${escape(job.error)}</p>`:''}
+    ${job?.state==='review'?`<p class="meta">Check your Instagram profile, then record what happened.</p>
+    ${button('Reel was published','instagramReview',null,'liquid small',`data-id="${escape(post.id)}" data-value="published"`)}
+    ${button('Reel was not published','instagramReview',null,'liquid small',`data-id="${escape(post.id)}" data-value="failed"`)}`:''}
+    </fieldset>`;
+  const delivery = post?.scheduled_at ? `<details class="delivery"><summary>Update delivery results</summary><p class="meta">Record each channel’s result after publishing manually.</p>${post.channels.filter(id=>id!=='instagram'||!post.instagram_auto).map(id=>`<label>${channelBadge(id,true)}<select name="result-${id}">${statuses.slice(1).map(s=>`<option ${(post.results[id]??'Scheduled')===s?'selected':''}>${s}</option>`).join('')}</select></label>`).join('')}</details>`:'';
   openDialog(post?'Edit post':'Create a post',`<form id="compose-form" data-id="${escape(post?.id)}">
     <div class="form-grid"><label>Title<input name="title" required maxlength="100" placeholder="e.g. Shoulder mobility tips" value="${escape(post?.title)}"></label>
     <label>Format<select name="format">${formats.map(f=>`<option ${(post?.format??preferredFormat)===f?'selected':''}>${f}</option>`).join('')}</select></label></div>
@@ -229,7 +265,7 @@ function composer(post, preferredFormat, day) {
     <fieldset><legend>Publishing channels</legend><div class="channel-options">${Object.keys(channels).map(id=>`<label class="channel-option"><input type="checkbox" value="${id}" name="channels" ${post?.channels.includes(id)?'checked':''}>${channelBadge(id,true)}</label>`).join('')}</div></fieldset>
     <div class="form-grid schedule-grid"><label>Scheduled date and time (IST)<input type="datetime-local" name="when" value="${when}"></label>
     ${post?'':`<label>Repeat<select name="repeatDays"><option value="0">Does not repeat</option><option value="1">Daily</option><option value="7">Weekly</option></select></label><label id="repeat-count" hidden>Number of occurrences<input type="number" name="count" min="1" max="30" value="7"></label>`}</div>
-    ${delivery}<p class="form-error" role="alert"></p>
+    ${state.user?automatic:''}${delivery}<p class="form-error submit-error" role="alert"></p>
     ${post?`<div class="post-tools">${post.caption?button('Copy caption','copy',null,'liquid small',`data-id="${escape(post.id)}"`):''}${post.media_id?button('Open media','media','image','liquid small',`data-id="${escape(post.media_id)}"`):''}${button('Delete post','delete',null,'liquid danger small',`data-id="${escape(post.id)}"`)}</div>`:''}
     <div class="modal-actions"><button class="liquid" name="mode" value="draft">Save draft</button><button class="primary" name="mode" value="schedule">${icon('calendar',17)}${post?.scheduled_at?'Save changes':'Schedule post'}</button></div>
   </form>`,'compose');
@@ -297,6 +333,16 @@ document.addEventListener('click', async event => {
       case 'clearSearch': state.query=''; render(); break;
       case 'settings': go('Settings'); break;
       case 'reload': await refresh(); break;
+      case 'instagramConnect': {
+        const target=new URL((await instagramAction('connect')).url);
+        if (target.origin!=='https://www.instagram.com' || target.pathname!=='/oauth/authorize') throw new Error('Instagram authorization URL is unavailable.');
+        location.assign(target.href);
+        break;
+      }
+      case 'instagramDisconnect':
+        await instagramAction('disconnect'); await refresh(); announce('Instagram disconnected.'); break;
+      case 'instagramReview':
+        await resolveInstagramReview(id,value==='published'); dialog.close(); await refresh(); announce('Instagram result recorded.'); break;
       case 'copy': await navigator.clipboard.writeText(findPost(id).caption); announce('Caption copied.'); break;
       case 'media': await mediaDialog(findMedia(id)); break;
       case 'delete':
@@ -334,7 +380,7 @@ document.addEventListener('submit', async event => {
   const controls = [...form.querySelectorAll('button')];
   controls.forEach(control=>control.disabled=true);
   form.setAttribute('aria-busy','true');
-  const errorText = form.querySelector('.form-error');
+  const errorText = form.querySelector('.submit-error, .form-error[role=alert]');
   errorText.textContent = '';
   try {
     const user = state.user;
@@ -345,6 +391,10 @@ document.addEventListener('submit', async event => {
       const posts = makeOccurrences({title:data.get('title'),caption:data.get('caption'),format:data.get('format'),
         channels: data.getAll('channels'), media_id:data.get('media_id'), when:data.get('when'),schedule,
         repeatDays:data.get('repeatDays'),count:data.get('count'),edit});
+      if (user && (data.has('instagram_auto') || post?.instagram_auto)) {
+        const enabled=schedule && data.has('instagram_auto');
+        for (const occurrence of posts) occurrence.instagram_auto=enabled;
+      }
       await savePosts(user, posts, Boolean(post));
       announce(post?'Post updated.':schedule ? `${posts.length} ${posts.length===1?'post':'posts'} scheduled.`:'Draft saved.');
     } else if (form.id==='upload-form') {
@@ -369,6 +419,21 @@ document.addEventListener('submit', async event => {
   }
 });
 render();
+const callbackResult=new URL(location.href).searchParams.get('instagram');
+if (callbackResult) {
+  const cleanUrl=new URL(location.href);
+  cleanUrl.searchParams.delete('instagram');
+  history.replaceState(null,'',cleanUrl);
+  announce(callbackResult==='connected'?'Instagram connected.':
+    callbackResult==='cancelled'?'Instagram authorization cancelled.':'Instagram could not be connected. Check permissions and try again.');
+}
+document.addEventListener('visibilitychange',()=>{
+  if (!document.hidden && state.user && !mutating) refresh();
+});
+setInterval(()=>{
+  if (!document.hidden && !dialog.open && state.user && !mutating && !state.loading &&
+      [...state.instagramJobs.values()].some(job=>['queued','processing','publishing'].includes(job.state))) refresh();
+},60_000);
 if (supabase) {
   supabase.auth.onAuthStateChange((_event, session) => {
     const first = !state.authReady;
@@ -378,6 +443,8 @@ if (supabase) {
     state.user=user;
     if (first || changed) {
       state.data={posts:[],media:[]};
+      state.instagram=null;
+      state.instagramJobs=new Map();
       if (changed && dialog.open && activeDialog!=='auth') dialog.close();
       render();
       setTimeout(refresh,0);

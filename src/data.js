@@ -42,6 +42,24 @@ function localData() {
 function saveLocal(data) {
   localStorage.setItem(demoKey, JSON.stringify(data));
 }
+export async function instagramAction(action) {
+  const {data,error}=await supabase.auth.getSession();
+  if (error || !data.session) throw new Error('Sign in to connect Instagram.');
+  const response=await fetch(endpoint+'/functions/v1/instagram?action='+action,{
+    method:'POST', signal:AbortSignal.timeout(6000),
+    headers:{ apikey:publishableKey, Authorization:'Bearer '+data.session.access_token },
+  });
+  const body=await response.json();
+  if (!response.ok) throw new Error(body.error ?? body.message ?? 'Instagram setup is unavailable.');
+  return body;
+}
+export async function instagramJobs() {
+  return checked(await cloudDb().rpc('instagram_job_status'));
+}
+export async function resolveInstagramReview(post, published) {
+  return checked(await cloudDb().rpc('instagram_resolve_review',{post,published}));
+}
+
 export async function loadData(user) {
   if (!user) return localData();
   const [posts,media] = await Promise.all([
